@@ -1683,7 +1683,7 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
 ### 五、消息催化
 （结合近三日新闻，提炼真正影响明日交易的催化或扰动）
 
-### 六、明日交易计划
+### 六、明日交易计划（{next_trading_context}）
 （给出进攻/均衡/防守结论、仓位区间、关注方向、回避方向和一个触发失效条件）
 
 ### 七、风险提示
@@ -1716,6 +1716,19 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
         # Korean reuses the English structural template but the model is told to
         # write the entire shell, headings, guidance and conclusion in Korean.
         shell_language_label = "Korean (한국어)" if self._get_output_language() == "ko" else "English"
+
+        # 计算今日/下一交易日的日期与星期，避免 LLM 自行推算"明日"出错
+        from datetime import timedelta as _timedelta
+        _WD = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+        try:
+            _today_dt = datetime.strptime(str(overview.date)[:10], "%Y-%m-%d")
+        except Exception:
+            _today_dt = datetime.now()
+        _next_dt = _today_dt + _timedelta(days=1)
+        while _next_dt.weekday() >= 5:
+            _next_dt += _timedelta(days=1)
+        date_context = f"{_today_dt.strftime('%Y-%m-%d')}（{_WD[_today_dt.weekday()]}）"
+        next_trading_context = f"{_next_dt.strftime('%Y-%m-%d')}（{_WD[_next_dt.weekday()]}）"
 
         # 指数行情信息（简洁格式，不用emoji）
         indices_text = ""
@@ -1857,7 +1870,8 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
 # Today's Market Data
 
 ## Date
-{overview.date}
+Today: {date_context}
+Next trading day (the "tomorrow" plan refers to): {next_trading_context}
 
 ## Major Indices
 {indices_placeholder}
@@ -1904,6 +1918,7 @@ Output the report content directly, no extra commentary.
 - emoji 仅在标题处少量使用（每个标题最多1个）
 - {workflow_hint}
 - 不要重复列出已由系统注入的表格数据；正文负责解释表格背后的含义
+- 标题必须严格按下方模板输出；不要自行在标题中添加或修改日期、星期（"明日交易计划"的日期以模板为准）
 {data_boundary_requirement}
 
 ---
@@ -1911,7 +1926,8 @@ Output the report content directly, no extra commentary.
 # 今日市场数据
 
 ## 日期
-{overview.date}
+今日：{date_context}
+下一交易日（明日交易计划所指）：{next_trading_context}
 
 ## 主要指数
 {indices_placeholder}

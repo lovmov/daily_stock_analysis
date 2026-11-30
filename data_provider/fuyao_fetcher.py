@@ -369,38 +369,48 @@ class FuyaoFetcher(BaseFetcher):
     # 板块排行
     # ------------------------------------------------------------------
 
-    def get_sector_rankings(self, n: int = 5) -> Optional[Tuple[List[Dict], List[Dict]]]:
-        """获取行业板块涨跌榜"""
-        # 获取同花顺行业指数列表
-        result = _fuyao_get("/api/a-share-index/catalog/ths-index-list", {"tag": "industry"})
+    def _rank_ths_index(self, tag: str, n: int = 5) -> Optional[Tuple[List[Dict], List[Dict]]]:
+        """通用：从同花顺指数目录 + 快照排名，返回中文名称 + 涨跌幅。
+
+        目录接口(thscode -> name)与快照接口分开，必须以目录里的 name 作为显示名，
+        否则只有指数代码（如 884056.TI）无法阅读。
+        """
+        result = _fuyao_get("/api/a-share-index/catalog/ths-index-list", {"tag": tag})
         if result.get("code") != 0:
             return None
-
         items = result.get("data", {}).get("item", [])
         if not items:
             return None
 
-        # 获取每个指数的快照
-        if not items:
-            return None
-
-        # 取前 50 个板块指数的快照
-        thscodes = ",".join(item.get("thscode", "") for item in items[:50] if item.get("thscode"))
+        code_to_name = {
+            it["thscode"]: (it.get("name") or it["thscode"])
+            for it in items
+            if it.get("thscode")
+        }
+        thscodes = list(code_to_name.keys())
         if not thscodes:
             return None
 
-        snap_result = _fuyao_get("/api/a-share-index/prices/snapshot", {"thscodes": thscodes})
-        if snap_result.get("code") != 0:
-            return None
+        # 分批请求快照（每批 100，避免 URL 过长/超限）
+        snap_items: List[Dict[str, Any]] = []
+        for i in range(0, len(thscodes), 100):
+            batch = thscodes[i:i + 100]
+            snap_result = _fuyao_get(
+                "/api/a-share-index/prices/snapshot",
+                {"thscodes": ",".join(batch)},
+            )
+            if snap_result.get("code") == 0:
+                snap_items.extend(snap_result.get("data", {}).get("item", []))
 
-        snap_items = snap_result.get("data", {}).get("item", [])
         if not snap_items:
             return None
 
         ranked = []
         for item in snap_items:
+            thscode = item.get("thscode", "")
             ranked.append({
-                "name": item.get("thscode", ""),
+                "name": code_to_name.get(thscode, thscode),
+                "code": thscode,
                 "change_pct": item.get("price_change_ratio_pct", 0.0),
             })
 
@@ -408,48 +418,19 @@ class FuyaoFetcher(BaseFetcher):
         top = ranked[:n]
         bottom = ranked[-n:] if len(ranked) > n else ranked[:n]
         bottom = sorted(bottom, key=lambda x: x.get("change_pct", 0))
-
         return top, bottom
+
+    def get_sector_rankings(self, n: int = 5) -> Optional[Tuple[List[Dict], List[Dict]]]:
+        """获取行业板块涨跌榜（返回中文板块名）"""
+        return self._rank_ths_index("industry", n)
 
     # ------------------------------------------------------------------
     # 概念排行
     # ------------------------------------------------------------------
 
     def get_concept_rankings(self, n: int = 5) -> Optional[Tuple[List[Dict], List[Dict]]]:
-        """获取概念/题材涨跌榜"""
-        result = _fuyao_get("/api/a-share-index/catalog/ths-index-list", {"tag": "cn_concept"})
-        if result.get("code") != 0:
-            return None
-
-        items = result.get("data", {}).get("item", [])
-        if not items:
-            return None
-
-        thscodes = ",".join(item.get("thscode", "") for item in items[:50] if item.get("thscode"))
-        if not thscodes:
-            return None
-
-        snap_result = _fuyao_get("/api/a-share-index/prices/snapshot", {"thscodes": thscodes})
-        if snap_result.get("code") != 0:
-            return None
-
-        snap_items = snap_result.get("data", {}).get("item", [])
-        if not snap_items:
-            return None
-
-        ranked = []
-        for item in snap_items:
-            ranked.append({
-                "name": item.get("thscode", ""),
-                "change_pct": item.get("price_change_ratio_pct", 0.0),
-            })
-
-        ranked.sort(key=lambda x: x.get("change_pct", 0), reverse=True)
-        top = ranked[:n]
-        bottom = ranked[-n:] if len(ranked) > n else ranked[:n]
-        bottom = sorted(bottom, key=lambda x: x.get("change_pct", 0))
-
-        return top, bottom
+        """获取概念/题材涨跌榜（返回中文概念名）"""
+        return self._rank_ths_index("cn_concept", n)
 
 
 if __name__ == "__main__":
