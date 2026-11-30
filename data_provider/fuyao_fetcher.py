@@ -432,6 +432,117 @@ class FuyaoFetcher(BaseFetcher):
         """获取概念/题材涨跌榜（返回中文概念名）"""
         return self._rank_ths_index("cn_concept", n)
 
+    # ------------------------------------------------------------------
+    # 筹码分布（本地估算）
+    # ------------------------------------------------------------------
+
+    def get_chip_distribution(self, stock_code: str):
+        """用 fuyao 历史K线本地估算筹码分布（三角分布法，近似值）。
+
+        - ETF/指数/基金无筹码概念，返回 None
+        - A 股个股：取近 120 个交易日 OHLCV + 成交额，按时间衰减三角分布
+          估算成本分布、获利比例与集中度。
+        - 说明：这是本地估算，非交易所/东财精确筹码，用于避免"数据缺失"。
+        """
+        import math
+        import numpy as np
+        from .realtime_types import ChipDistribution
+
+        code = normalize_stock_code(stock_code)
+        if not code.isdigit() or len(code) != 6:
+            return None
+        # ETF/LOF/基金：无筹码分布
+        if code.startswith(("15", "16", "50", "51", "56", "58")):
+            logger.debug("[Fuyao] %s 是 ETF/基金，无筹码分布，跳过", stock_code)
+            return None
+
+        try:
+            df = self.get_daily_data(stock_code, days=120)
+        except Exception as e:
+            logger.debug("[Fuyao] chip daily data failed for %s: %s", stock_code, e)
+            return None
+        if df is None or df.empty or len(df) < 20:
+            return None
+
+        df = df.dropna(subset=["low", "high", "close"]).reset_index(drop=True)
+        n = len(df)
+        if n < 20:
+            return None
+
+        pmin = float(df["low"].min())
+        pmax = float(df["high"].max())
+        if not (pmin > 0 and pmax > pmin):
+            return None
+
+        n_bins = 240
+        width = (pmax - pmin) / n_bins
+        density = np.zeros(n_bins, dtype=np.float64)
+        half_life_days = 90.0
+        decay_per_day = math.exp(math.log(0.5) / half_life_days)
+
+        for i in range(n):
+            row = df.iloc[i]
+            w = decay_per_day ** (n - 1 - i)
+            lo = float(row["low"])
+            hi = float(row["high"])
+            close = float(row["close"])
+            vol = float(row.get("volume") or 0)
+            amt = float(row.get("amount") or 0)
+            avg = (amt / vol) if (vol > 0 and amt > 0) else (lo + hi + close) / 3.0
+
+            bl = max(0, min(n_bins - 1, int((lo - pmin) / width)))
+            bh = max(0, min(n_bins - 1, int((hi - pmin) / width)))
+            if bh <= bl:
+                density[bl] += w
+                continue
+            ba = max(bl, min(bh, int((avg - pmin) / width)))
+            left = np.arange(1, ba - bl + 2, dtype=np.float64)
+            right = np.arange(bh - ba, 0, -1, dtype=np.float64)
+            tri = np.concatenate([left, right])
+            s = tri.sum()
+            if s <= 0:
+                density[bl:bh + 1] += w / (bh - bl + 1)
+            else:
+                density[bl:bh + 1] += w * tri / s
+
+        total = density.sum()
+        if total <= 0:
+            return None
+        density /= total
+
+        prices = pmin + (np.arange(n_bins) + 0.5) * width
+        cum = np.cumsum(density)
+
+        def _q(q: float) -> float:
+            idx = int(np.searchsorted(cum, q))
+            idx = max(0, min(n_bins - 1, idx))
+            return float(prices[idx])
+
+        c5, c15, c85, c95 = _q(0.05), _q(0.15), _q(0.85), _q(0.95)
+        avg_cost = float((density * prices).sum())
+        current_price = float(df["close"].iloc[-1])
+        profit_ratio = float(density[prices <= current_price].sum())
+        concentration_90 = (c95 - c5) / (c95 + c5) if (c95 + c5) > 0 else 0.0
+        concentration_70 = (c85 - c15) / (c85 + c15) if (c85 + c15) > 0 else 0.0
+
+        logger.info(
+            "[Fuyao] chip estimate %s: avg=%.2f profit=%.1f%% conc90=%.1f%%",
+            stock_code, avg_cost, profit_ratio * 100, concentration_90 * 100,
+        )
+        return ChipDistribution(
+            code=stock_code,
+            date=str(df["date"].iloc[-1]) if "date" in df.columns else "",
+            source="fuyao_estimate",
+            profit_ratio=profit_ratio,
+            avg_cost=avg_cost,
+            cost_90_low=c5,
+            cost_90_high=c95,
+            concentration_90=concentration_90,
+            cost_70_low=c15,
+            cost_70_high=c85,
+            concentration_70=concentration_70,
+        )
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
