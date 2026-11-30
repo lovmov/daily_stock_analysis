@@ -95,7 +95,7 @@ class FuyaoFetcher(BaseFetcher):
     """同花顺 Fuyao 数据源"""
 
     name: str = "FuyaoFetcher"
-    priority: int = 2  # 仅次于 TickPlus，优先于 akshare/efinance
+    priority: int = -1  # 最高优先级：fuyao 是国外可快速访问的国内数据源，优先于 efinance/akshare 避免国外访问东财卡死
 
     # ------------------------------------------------------------------
     # 日线数据
