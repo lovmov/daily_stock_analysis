@@ -236,14 +236,29 @@ class FuyaoFetcher(BaseFetcher):
         for item in items:
             thscode = item.get("thscode", "")
             name = index_codes.get(thscode, thscode)
+            last = item.get("last_price")
+            # 非交易时段/接口未返回实时价时跳过，避免下游格式化 None 崩溃
+            if last is None:
+                continue
+            prev = item.get("prev_price")
+            high = item.get("high_price")
+            low = item.get("low_price")
+            amplitude = None
+            if prev and high is not None and low is not None and prev > 0:
+                amplitude = (high - low) / prev * 100
             results.append({
                 "code": thscode.split(".")[0],
                 "name": name,
-                "current": item.get("last_price"),
+                "current": last,
                 "change": item.get("price_change"),
                 "change_pct": item.get("price_change_ratio_pct"),
+                "open": item.get("open_price"),
+                "high": high,
+                "low": low,
+                "prev_close": prev,
                 "volume": item.get("volume"),
                 "amount": item.get("turnover"),
+                "amplitude": amplitude,
             })
         return results
 
