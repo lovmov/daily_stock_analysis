@@ -209,11 +209,14 @@ class FuyaoFetcher(BaseFetcher):
     # ------------------------------------------------------------------
 
     def get_main_indices(self, region: str = "cn") -> Optional[List[Dict[str, Any]]]:
-        """获取主要指数实时行情"""
+        """获取主要指数行情。
+
+        优先使用日K线最新一条（收盘后实时快照对深证/创业板会返回空，日K始终完整），
+        失败时回退实时快照。字段全部补齐 MarketIndex 所需键，数值缺失用 0.0。
+        """
         if region != "cn":
             return None
 
-        # 主要 A 股指数 thscode
         index_codes = {
             "000001.SH": "上证指数",
             "399001.SZ": "深证成指",
@@ -223,44 +226,82 @@ class FuyaoFetcher(BaseFetcher):
             "000300.SH": "沪深300",
         }
         thscodes = ",".join(index_codes.keys())
+        now_ms = int(datetime.now().timestamp() * 1000)
+        start_ms = now_ms - 15 * 86400 * 1000
 
-        result = _fuyao_get("/api/a-share-index/prices/snapshot", {"thscodes": thscodes})
-        if result.get("code") != 0:
+        results: List[Dict[str, Any]] = []
+
+        # 1) 优先日K线（收盘后最可靠）
+        result = _fuyao_get("/api/a-share-index/prices/historical-batch", {
+            "thscodes": thscodes,
+            "interval": "1d",
+            "start": start_ms,
+            "end": now_ms,
+        })
+        if result.get("code") == 0:
+            for group in result.get("data", {}).get("item", []):
+                thscode = group.get("thscode", "")
+                bars = sorted(group.get("item", []), key=lambda b: b.get("date_ms", 0))
+                if not bars:
+                    continue
+                last = bars[-1]
+                close = last.get("close_price")
+                if close is None:
+                    continue
+                prev_close = bars[-2].get("close_price") if len(bars) >= 2 else close
+                prev_close = prev_close or close
+                high = last.get("high_price") or close
+                low = last.get("low_price") or close
+                op = last.get("open_price") or close
+                change = close - prev_close
+                change_pct = (change / prev_close * 100.0) if prev_close else 0.0
+                amplitude = ((high - low) / prev_close * 100.0) if prev_close else 0.0
+                results.append({
+                    "code": thscode.split(".")[0],
+                    "name": index_codes.get(thscode, thscode),
+                    "current": float(close),
+                    "change": float(change),
+                    "change_pct": float(change_pct),
+                    "open": float(op),
+                    "high": float(high),
+                    "low": float(low),
+                    "prev_close": float(prev_close),
+                    "volume": float(last.get("volume") or 0),
+                    "amount": float(last.get("turnover") or 0),
+                    "amplitude": float(amplitude),
+                })
+        if results:
+            return results
+
+        # 2) 回退实时快照
+        snap = _fuyao_get("/api/a-share-index/prices/snapshot", {"thscodes": thscodes})
+        if snap.get("code") != 0:
             return None
-
-        items = result.get("data", {}).get("item", [])
-        if not items:
-            return None
-
-        results = []
-        for item in items:
+        for item in snap.get("data", {}).get("item", []):
             thscode = item.get("thscode", "")
-            name = index_codes.get(thscode, thscode)
-            last = item.get("last_price")
-            # 非交易时段/接口未返回实时价时跳过，避免下游格式化 None 崩溃
-            if last is None:
+            last_price = item.get("last_price")
+            if last_price is None:
                 continue
-            prev = item.get("prev_price")
-            high = item.get("high_price")
-            low = item.get("low_price")
-            amplitude = None
-            if prev and high is not None and low is not None and prev > 0:
-                amplitude = (high - low) / prev * 100
+            high = item.get("high_price") or last_price
+            low = item.get("low_price") or last_price
+            op = item.get("open_price") or last_price
+            prev = item.get("prev_price") or last_price
+            amplitude = ((high - low) / prev * 100.0) if prev else 0.0
             results.append({
                 "code": thscode.split(".")[0],
-                "name": name,
-                "current": last,
-                "change": item.get("price_change"),
-                "change_pct": item.get("price_change_ratio_pct"),
-                "open": item.get("open_price"),
-                "high": high,
-                "low": low,
-                "prev_close": prev,
-                "volume": item.get("volume"),
-                "amount": item.get("turnover"),
-                "amplitude": amplitude,
+                "name": index_codes.get(thscode, thscode),
+                "current": float(last_price),
+                "change": float(item.get("price_change") or 0),
+                "change_pct": float(item.get("price_change_ratio_pct") or 0),
+                "open": float(op),
+                "high": float(high),
+                "low": float(low),
+                "prev_close": float(prev),
+                "volume": float(item.get("volume") or 0),
+                "amount": float(item.get("turnover") or 0),
+                "amplitude": float(amplitude),
             })
-        return results
+        return results or None
 
     # ------------------------------------------------------------------
     # 市场涨跌统计
