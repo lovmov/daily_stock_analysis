@@ -4248,6 +4248,23 @@ class StockAnalysisPipeline:
         try:
             logger.info("生成决策仪表盘日报...")
             report = self._generate_aggregate_report(results, report_type)
+
+            # 完整报告可能超过推送渠道的正文长度上限（如 Server酱 desp 字段），
+            # 超长时改用简报版推送；完整报告仍由 _save_local_report 保存/上传 Artifact。
+            if len(report.encode("utf-8")) > 30000:
+                brief_generator = getattr(self.notifier, "generate_brief_report", None)
+                if callable(brief_generator):
+                    try:
+                        brief = brief_generator(results)
+                        if brief:
+                            logger.info(
+                                "完整报告 %d 字节超过推送上限，改用简报版 %d 字节",
+                                len(report.encode("utf-8")),
+                                len(brief.encode("utf-8")),
+                            )
+                            report = brief
+                    except Exception as brief_exc:
+                        logger.warning("生成简报版失败，回退完整报告: %s", brief_exc)
             
             # 跳过推送（单股推送模式 / 合并模式：报告已由 _save_local_report 保存）
             if skip_push:
