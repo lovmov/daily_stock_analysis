@@ -29,6 +29,31 @@ class Serverchan3Sender:
         """
         self._serverchan3_sendkey = getattr(config, 'serverchan3_sendkey', None)
         
+    # Server酱 desp 字段有长度上限（超出会返回 400 Data too long），
+    # 长报告按字节切分为多条推送，避免整条被拒。
+    _MAX_CHUNK_BYTES = 30000
+    _MAX_CHUNKS = 4
+
+    @classmethod
+    def _split_by_bytes(cls, text: str) -> list:
+        if not text:
+            return [""]
+        chunks = []
+        buf = []
+        buf_bytes = 0
+        for line in text.split("\n"):
+            line_bytes = (line + "\n").encode("utf-8")
+            if buf and buf_bytes + len(line_bytes) > cls._MAX_CHUNK_BYTES:
+                chunks.append("\n".join(buf))
+                buf = [line]
+                buf_bytes = len(line_bytes)
+            else:
+                buf.append(line)
+                buf_bytes += len(line_bytes)
+        if buf:
+            chunks.append("\n".join(buf))
+        return chunks or [""]
+
     def send_to_serverchan3(
         self,
         content: str,
@@ -84,27 +109,28 @@ class Serverchan3Sender:
             else:
                 url = f"https://sctapi.ftqq.com/{sendkey}.send"
 
-            # 构建请求参数
-            params = {
-                'title': title,
-                'desp': sanitized_content,
-                'options': {}
-            }
+            headers = {'Content-Type': 'application/json;charset=utf-8'}
 
-            # 发送请求
-            headers = {
-                'Content-Type': 'application/json;charset=utf-8'
-            }
-            response = requests.post(url, json=params, headers=headers, timeout=timeout_seconds or 10)
-
-            if response.status_code == 200:
-                result = response.json()
-                logger.info(f"Server酱3 消息发送成功: {result}")
-                return True
-            else:
-                logger.error(f"Server酱3 请求失败: HTTP {response.status_code}")
-                logger.error(f"响应内容: {response.text}")
-                return False
+            # 长内容分片，避免单条 desp 超过服务端字段上限
+            chunks = self._split_by_bytes(sanitized_content)
+            if len(chunks) > self._MAX_CHUNKS:
+                kept = chunks[: self._MAX_CHUNKS]
+                kept[-1] = kept[-1] + "\n\n> ⚠️ 内容过长已截断，完整报告见 GitHub Actions Artifacts。"
+                chunks = kept
+            total = len(chunks)
+            all_ok = True
+            for idx, chunk in enumerate(chunks, 1):
+                chunk_title = title if total == 1 else f"{title}（{idx}/{total}）"
+                params = {'title': chunk_title, 'desp': chunk, 'options': {}}
+                response = requests.post(url, json=params, headers=headers, timeout=timeout_seconds or 10)
+                if response.status_code == 200:
+                    result = response.json()
+                    logger.info(f"Server酱3 消息发送成功({idx}/{total}): {result}")
+                else:
+                    logger.error(f"Server酱3 请求失败({idx}/{total}): HTTP {response.status_code}")
+                    logger.error(f"响应内容: {response.text}")
+                    all_ok = False
+            return all_ok
 
         except Exception as e:
             logger.error(f"发送 Server酱3 消息失败: {e}")
