@@ -149,9 +149,15 @@ class FuyaoFetcher(BaseFetcher):
             return df
 
         df = df.copy()
+        # 先把 date_ms 转成 YYYY-MM-DD 字符串（必须在 rename 之前，
+        # 否则 date_ms 被改名为 date 后此分支永不执行，留下毫秒时间戳，
+        # 导致 storage 按日期去重后只剩一条 → "仅有单日行情"）
+        if "date_ms" in df.columns:
+            df["date"] = pd.to_datetime(df["date_ms"], unit="ms").dt.strftime("%Y-%m-%d")
+            df = df.drop(columns=["date_ms"])
+
         # fuyao 字段映射到标准列名
         rename_map = {
-            "date_ms": "date",
             "open_price": "open",
             "high_price": "high",
             "low_price": "low",
@@ -160,11 +166,6 @@ class FuyaoFetcher(BaseFetcher):
             "turnover": "amount",
         }
         df = df.rename(columns=rename_map)
-
-        # date_ms 转日期字符串
-        if "date_ms" in df.columns:
-            df["date"] = pd.to_datetime(df["date_ms"], unit="ms").dt.strftime("%Y-%m-%d")
-            df = df.drop(columns=["date_ms"])
 
         # 计算涨跌幅
         if "close" in df.columns and len(df) > 1:
