@@ -45,6 +45,12 @@ def _code_to_thscode(stock_code: str) -> str:
     return f"{code}.SH"
 
 
+def _is_etf_code(code: str) -> bool:
+    """粗略判断是否为 ETF/LOF/基金代码（需走 fuyao 的 fund 接口，而非 a-share）。"""
+    c = normalize_stock_code(code)
+    return c.startswith(("15", "16", "50", "51", "56", "58"))
+
+
 def _fuyao_get(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """调用 fuyao API，支持自动重试"""
     api_key = _get_api_key()
@@ -109,13 +115,21 @@ class FuyaoFetcher(BaseFetcher):
         end_ms = int(datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59).timestamp() * 1000)
 
         logger.info("[Fuyao] fetching daily data: %s (%s ~ %s)", stock_code, start_date, end_date)
-        result = _fuyao_get("/api/a-share/prices/historical", {
-            "thscode": thscode,
-            "interval": "1d",
-            "start": start_ms,
-            "end": end_ms,
-            "adjust": "forward",
-        })
+        if _is_etf_code(stock_code):
+            result = _fuyao_get("/api/fund/market/historical", {
+                "thscode": thscode,
+                "interval": "1d",
+                "start": start_ms,
+                "end": end_ms,
+            })
+        else:
+            result = _fuyao_get("/api/a-share/prices/historical", {
+                "thscode": thscode,
+                "interval": "1d",
+                "start": start_ms,
+                "end": end_ms,
+                "adjust": "forward",
+            })
 
         if result.get("code") != 0:
             logger.warning("[Fuyao] daily data failed for %s: %s", stock_code, result.get("message"))
@@ -173,9 +187,12 @@ class FuyaoFetcher(BaseFetcher):
 
     def get_realtime_quote(self, stock_code: str, *, log_final_failure: bool = True,
                            analysis_target=None) -> Optional[UnifiedRealtimeQuote]:
-        """获取实时行情"""
+        """获取实时行情（ETF 走 fund 接口，个股走 a-share 接口）"""
         thscode = _code_to_thscode(stock_code)
-        result = _fuyao_get("/api/a-share/prices/snapshot", {"thscodes": thscode})
+        if _is_etf_code(stock_code):
+            result = _fuyao_get("/api/fund/market/snapshot", {"thscode": thscode})
+        else:
+            result = _fuyao_get("/api/a-share/prices/snapshot", {"thscodes": thscode})
 
         if result.get("code") != 0:
             return None
@@ -201,6 +218,8 @@ class FuyaoFetcher(BaseFetcher):
             high=item.get("high_price"),
             low=item.get("low_price"),
             pre_close=prev_price,
+            turnover_rate=item.get("turnover_ratio_pct"),
+            amplitude=item.get("price_amplitude_ratio_pct"),
         )
         return quote
 
