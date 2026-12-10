@@ -33,11 +33,23 @@ FUYAO_MAX_RETRIES = 3
 
 
 def _code_to_thscode(stock_code: str) -> str:
-    """将纯数字股票代码转为 fuyao thscode（带市场后缀）"""
+    """将纯数字股票代码转为 fuyao thscode（带市场后缀）。
+
+    沪深代码规则：
+    - 6xxxx, 9xxxx: 上交所主板/科创板 -> .SH
+    - 5xxxx: 上交所ETF -> .SH
+    - 15xxxx, 16xxxx: 深交所ETF/LOF -> .SZ
+    - 0xxxx, 3xxxx, 2xxxx: 深交所主板/创业板 -> .SZ
+    - 8xxxx, 4xxxx: 北交所 -> .BJ
+    """
     code = normalize_stock_code(stock_code)
     code = code.replace(".", "")
-    if code.startswith(("6", "9", "5")):
+    if code.startswith(("6", "9")):
         return f"{code}.SH"
+    if code.startswith(("5")):
+        return f"{code}.SH"
+    if code.startswith(("15", "16")):
+        return f"{code}.SZ"
     if code.startswith(("0", "3", "2")):
         return f"{code}.SZ"
     if code.startswith(("8", "4")):
