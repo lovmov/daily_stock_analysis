@@ -1386,6 +1386,16 @@ class NotificationService(
                 deduplicated_results.append(result)
         results = deduplicated_results
 
+        # 对结果按 stock_code 去重，保留第一次出现的，避免重复股票挤出其他股票
+        seen_codes = set()
+        deduplicated_results = []
+        for result in results:
+            code = getattr(result, 'code', None)
+            if code and code not in seen_codes:
+                seen_codes.add(code)
+                deduplicated_results.append(result)
+        results = deduplicated_results
+
         # 按评分排序（高分在前）
         sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
 
