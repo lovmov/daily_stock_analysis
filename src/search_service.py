@@ -1030,6 +1030,152 @@ class SerpAPISearchProvider(BaseSearchProvider):
         return f"【网页详情】\n{preview}"
 
 
+class AnySearchSearchProvider(BaseSearchProvider):
+    """
+    AnySearch 统一实时搜索引擎
+
+    特点：
+    - 支持通用网页搜索与垂直领域搜索
+    - API Key 可选（匿名访问亦可用，配额较低）
+    - 结果包含标题、URL、摘要，适合股票新闻检索
+
+    文档：https://www.anysearch.com/docs/api-endpoints
+    """
+
+    def __init__(self, api_keys: List[str]):
+        super().__init__(api_keys, "AnySearch")
+
+    @property
+    def is_available(self) -> bool:
+        """AnySearch 支持匿名访问，即使没有 API Key 也可用。"""
+        return True
+
+    def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
+        """执行 AnySearch 搜索"""
+        try:
+            import requests
+        except ImportError:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="requests 未安装，请运行: pip install requests",
+            )
+
+        try:
+            url = "https://api.anysearch.com/v1/search"
+            headers = {
+                "Content-Type": "application/json",
+            }
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+
+            payload = {
+                "query": query,
+                "max_results": min(max_results, 10),
+            }
+
+            response = _post_with_retry(url, headers=headers, json=payload, timeout=15)
+
+            if response.status_code == 401 or response.status_code == 403:
+                error_msg = "AnySearch API Key 无效或已过期"
+                logger.warning(f"[AnySearch] {error_msg}")
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message=error_msg,
+                )
+
+            if response.status_code != 200:
+                error_msg = f"HTTP {response.status_code}: {response.text[:200]}"
+                logger.warning(f"[AnySearch] Search failed: {error_msg}")
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message=error_msg,
+                )
+
+            try:
+                data = response.json()
+            except ValueError as e:
+                error_msg = f"响应JSON解析失败: {str(e)}"
+                logger.error(f"[AnySearch] Response JSON parse failed: {str(e)}")
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message=error_msg,
+                )
+
+            if data.get("code") != 0:
+                error_msg = data.get("message") or f"API返回错误码: {data.get('code')}"
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message=error_msg,
+                )
+
+            results_data = data.get("data", {})
+            results_list = results_data.get("results", [])
+
+            results = []
+            for item in results_list[:max_results]:
+                results.append(SearchResult(
+                    title=item.get("title", ""),
+                    snippet=item.get("snippet", "")[:500],
+                    url=item.get("url", ""),
+                    source=self._extract_domain(item.get("url", "")),
+                ))
+
+            logger.info(f"[AnySearch] Parsed {len(results)} results")
+            return SearchResponse(
+                query=query,
+                results=results,
+                provider=self.name,
+                success=True,
+            )
+
+        except requests.exceptions.Timeout:
+            error_msg = "请求超时"
+            logger.error("[AnySearch] Request timed out")
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=error_msg,
+            )
+        except requests.exceptions.RequestException as e:
+            error_msg = f"请求异常: {str(e)}"
+            logger.error(f"[AnySearch] Request exception: {str(e)}")
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=error_msg,
+            )
+
+    @staticmethod
+    def _extract_domain(url: str) -> str:
+        """从 URL 提取域名作为来源"""
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(url)
+            domain = parsed.netloc.replace('www.', '')
+            return domain or '未知来源'
+        except Exception:
+            return '未知来源'
+
+
 class BochaSearchProvider(BaseSearchProvider):
     """
     博查搜索引擎
@@ -2452,6 +2598,7 @@ class SearchService:
     def __init__(
         self,
         bocha_keys: Optional[List[str]] = None,
+        anysearch_keys: Optional[List[str]] = None,
         tavily_keys: Optional[List[str]] = None,
         anspire_keys: Optional[List[str]] = None,
         brave_keys: Optional[List[str]] = None,
@@ -2468,6 +2615,7 @@ class SearchService:
 
         Args:
             bocha_keys: 博查搜索 API Key 列表
+            anysearch_keys: AnySearch API Key 列表（可选，支持匿名访问）
             tavily_keys: Tavily API Key 列表
             anspire_keys: Anspire Search API Key 列表
             brave_keys: Brave Search API Key 列表
@@ -2480,6 +2628,7 @@ class SearchService:
         """
         self._constructor_kwargs: Dict[str, Any] = {
             "bocha_keys": list(bocha_keys or []),
+            "anysearch_keys": list(anysearch_keys or []),
             "tavily_keys": list(tavily_keys or []),
             "anspire_keys": list(anspire_keys or []),
             "brave_keys": list(brave_keys or []),
@@ -2510,7 +2659,12 @@ class SearchService:
         )
 
         # 初始化搜索引擎（按优先级排序）
-        # 1. Bocha 优先（中文搜索优化，AI摘要）
+        # 1. AnySearch（统一实时搜索，支持匿名访问与 API Key，置于最高优先级）
+        self._providers.append(AnySearchSearchProvider(anysearch_keys or []))
+        key_info = f"with {len(anysearch_keys)} API key(s)" if anysearch_keys else "(anonymous mode)"
+        logger.info(f"Configured AnySearch search {key_info}")
+
+        # 2. Bocha 优先（中文搜索优化，AI摘要）
         if bocha_keys:
             self._providers.append(BochaSearchProvider(bocha_keys))
             logger.info(f"Configured Bocha search with {len(bocha_keys)} API key(s)")
