@@ -1030,6 +1030,45 @@ class AnySearchSearchProvider(BaseSearchProvider):
         """AnySearch 支持匿名访问，即使没有 API Key 也可用。"""
         return True
 
+    def _execute_search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        days: int = 7,
+        api_key: Optional[str] = None,
+        **search_kwargs: Any,
+    ) -> SearchResponse:
+        """Allow anonymous access: the base class rejects empty API keys.
+
+        AnySearch accepts requests without an Authorization header (anonymous
+        tier), so an empty key must still reach ``_do_search`` instead of
+        short-circuiting as "not configured".
+        """
+        resolved_key = api_key or self._get_next_key() or ""
+        start_time = time.time()
+        try:
+            response = self._do_search(query, resolved_key, max_results, days=days, **search_kwargs)
+            response.search_time = time.time() - start_time
+            if response.success:
+                self._record_success(resolved_key) if resolved_key else None
+            else:
+                self._record_error(resolved_key) if resolved_key else None
+            return response
+        except Exception as e:
+            error_msg = f"搜索异常: {str(e)}"
+            logger.error(f"[{self._name}] Search exception: {str(e)}")
+            if resolved_key:
+                self._record_error(resolved_key)
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self._name,
+                success=False,
+                error_message=error_msg,
+                search_time=time.time() - start_time,
+            )
+
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
         """执行 AnySearch 搜索"""
         try:
