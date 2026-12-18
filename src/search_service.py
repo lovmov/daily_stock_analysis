@@ -4038,10 +4038,17 @@ class SearchService:
         dropped_old = 0
         dropped_future = 0
 
+        # 若提供商不提供发布日期（所有结果均无日期），则全部保留，
+        # 避免因日期过滤导致该提供商结果全空（如 AnySearch 匿名模式）。
+        all_unknown = all(
+            self._normalize_news_publish_date(item.published_date) is None
+            for item in response.results
+        )
+
         for item in response.results:
             published = self._normalize_news_publish_date(item.published_date)
             if published is None:
-                if keep_unknown:
+                if keep_unknown or all_unknown:
                     filtered.append(
                         SearchResult(
                             title=item.title,
