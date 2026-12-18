@@ -1,11 +1,8 @@
 name: 每日股票分析
 
 on:
-  # 定时触发 - 每天北京时间 18:00 (UTC 10:00)
-  schedule:
-    - cron: '0 10 * * 1-5'     # 周一到周五，UTC 10:00 = 北京时间 18:00
-  
-  # 手动触发
+  # 手动触发（定时由大阪服务器侧 crontab 执行 workflow_dispatch；GitHub schedule 对 fork
+  # 仓库存在严重延迟，已移除，避免与大阪服务器重复触发导致每天两个任务）
   workflow_dispatch:
     inputs:
       mode:
