@@ -1118,7 +1118,10 @@ class TickFlowFetcher(BaseFetcher):
             last_price = self._safe_float(quote.get("last_price"))
             prev_close = self._safe_float(quote.get("prev_close"))
 
-            if last_price is None or prev_close is None or amount is None or amount <= 0:
+            # 一字板涨跌停可能成交额为 0，不可在此处按 amount 过滤：
+            # 否则会连同涨跌停计数一起跳过，导致 limit_up_count/limit_down_count 偏少。
+            # 只在无法获取有效价格时跳过该股票。
+            if last_price is None or prev_close is None:
                 continue
 
             name = self._extract_name(quote)
